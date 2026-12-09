@@ -2,7 +2,8 @@
 
 What a person wrote and what Inbox answered are read-only: the admin is where the owner reads a
 report and sets its triage status, not where a report is rewritten. "Send again" is the manual
-fallback for the nightly retry; a row already sent is left alone.
+fallback for the nightly retry, and the only retry for a row Inbox refused with a 4xx (after the
+cause is fixed: the registration, the secret, or the code); a row already sent is left alone.
 """
 
 from collections.abc import Iterable

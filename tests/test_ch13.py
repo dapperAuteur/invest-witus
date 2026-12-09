@@ -100,12 +100,15 @@ def inbox_would_verify(stamp: str, raw: bytes, signature: str) -> bool:
 
 
 def schema_ok(body: object) -> bool:
-    """Inbox's `IngestPayload` schema, the parts this app can get wrong."""
+    """Inbox's `IngestPayload` schema, the parts this app can get wrong. The email check is
+    zod 4's pattern (`tests/test_inbox_contract.py` pins `INBOX_EMAIL` to zod's source and to
+    answers taken from Inbox's own zod)."""
     if not isinstance(body, dict):
         return False
     fields: dict[str, object] = body  # pyright: ignore[reportUnknownVariableType]
     form_type = fields.get("form_type")
     name = fields.get("submitter_name", "x")
+    email = fields.get("submitter_email", "x@example.com")
     return (
         isinstance(form_type, str)
         and 1 <= len(form_type) <= 120
@@ -113,6 +116,9 @@ def schema_ok(body: object) -> bool:
         and fields.get("priority", "normal") in ("normal", "high")
         and isinstance(name, str)
         and 1 <= len(name) <= 255
+        and isinstance(email, str)
+        and len(email) <= 255
+        and inbox.INBOX_EMAIL.fullmatch(email) is not None
     )
 
 
@@ -234,20 +240,21 @@ def test_with_inbox_off_a_report_is_kept_and_the_form_says_so(client: Client) ->
 
 @pytest.mark.django_db
 @pytest.mark.parametrize(
-    ("status", "outcome", "words"),
+    ("status", "outcome", "kept_as", "words"),
     [
-        (401, Outcome.REFUSED, "not registered there"),
-        (400, Outcome.REFUSED, "refused the body"),
-        (500, Outcome.UNAVAILABLE, "Inbox answered 500"),
+        # A 4xx is permanent (witus plan 46): marked refused, not "Failed, will retry".
+        (401, Outcome.REFUSED, InboxStatus.REFUSED, "not registered there"),
+        (400, Outcome.REFUSED, InboxStatus.REFUSED, "refused the body"),
+        (500, Outcome.UNAVAILABLE, InboxStatus.FAILED, "Inbox answered 500"),
     ],
 )
 def test_a_refusal_keeps_the_report_unsent_with_the_reason(
-    fake: FakeInbox, status: int, outcome: Outcome, words: str
+    fake: FakeInbox, status: int, outcome: Outcome, kept_as: InboxStatus, words: str
 ) -> None:
     fake.answer = status
     row = a_report()
     assert deliver(row) == outcome
-    assert (row.inbox_status, row.sent_at, row.attempts) == (InboxStatus.FAILED, None, 1)
+    assert (row.inbox_status, row.sent_at, row.attempts) == (kept_as, None, 1)
     assert words in row.last_error
 
 
@@ -314,6 +321,9 @@ def test_a_timeout_stops_the_nightly_run_and_a_refusal_does_not(
     fake.answer = 400
     run = send_unsent()
     assert (run.checked, run.failed, run.stopped) == (3, 3, "")
+    assert send_unsent().checked == 0, "a refused row is not tried again"
+    for _ in range(2):
+        a_report()
     monkeypatch.setattr(inbox, "transport", httpx.MockTransport(time_out))
     run = send_unsent()
     assert (run.checked, run.failed, run.stopped) == (1, 1, "Inbox did not answer in time.")

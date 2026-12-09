@@ -23,10 +23,19 @@ Read from Inbox's own code and contract (`witus-inbox/docs/webhook-contract.md`,
 
 Nothing here logs more than the source, the form type and the HTTP status: never the secret, the
 signature, the signed text or the body (the contract's third rule).
+
+The email rule, read again on December 9, 2026 (witus plan 46): Inbox checks `submitter_email`
+with zod 4's `z.string().email().max(255)`, and its lock file pins zod 4.3.6, whose default
+pattern is `regexes.email`. That pattern is stricter than Django's `EmailField`: Django takes
+`first&last@example.com`, `user@localhost` and `user@[127.0.0.1]`, and Inbox refuses all three,
+so one such address cost the whole submission a 400. `INBOX_EMAIL` is that pattern in Python, the
+forms check it before anything is saved, and `Submission.body()` leaves out any address that
+still fails it, so the rest of the submission arrives.
 """
 
 import json
 import logging
+import re
 import time
 from dataclasses import dataclass, field
 from typing import Literal, cast
@@ -50,6 +59,28 @@ TIMEOUT_SECONDS = 5.0
 
 Priority = Literal["normal", "high"]
 
+# Inbox's limits on the top-level fields (`app/api/ingest/route.ts`).
+FORM_TYPE_LIMIT = 120
+EMAIL_LIMIT = 255
+NAME_LIMIT = 255
+
+# zod 4.3.6's `regexes.email`, character for character: the JavaScript source is
+#   ^(?!\.)(?!.*\.\.)([A-Za-z0-9_'+\-\.]*)[A-Za-z0-9_+-]@([A-Za-z0-9][A-Za-z0-9\-]*\.)+[A-Za-z]{2,}$
+# with no flags. Python's `$` also matches before a final newline and JavaScript's does not, so it
+# is always used with `fullmatch`, never `match` or `search`.
+INBOX_EMAIL = re.compile(
+    r"(?!\.)(?!.*\.\.)([A-Za-z0-9_'+\-\.]*)[A-Za-z0-9_+-]"
+    r"@([A-Za-z0-9][A-Za-z0-9\-]*\.)+[A-Za-z]{2,}"
+)
+# HTTP statuses that mean "not now" rather than "no": a platform in front of Inbox may answer
+# them. Inbox's own route answers only 200, 400, 401 and 500.
+TRY_AGAIN_LATER = frozenset({408, 429})
+
+
+def inbox_accepts_email(address: str) -> bool:
+    """True when Inbox's schema would take `address` as `submitter_email` exactly as given."""
+    return len(address) <= EMAIL_LIMIT and INBOX_EMAIL.fullmatch(address) is not None
+
 
 class InboxError(Exception):
     """Inbox or the network said no. `message` is safe for the admin and a log: our words, a
@@ -67,12 +98,13 @@ class InboxNotConfigured(InboxError):
 
 class InboxRefused(InboxError):
     """A 4xx: Inbox read the request and refused it. Sending the same thing again will fail the
-    same way until something changes (the registration, the secret, the code)."""
+    same way until something changes (the registration, the secret, the code), so the row is
+    marked refused and the nightly job leaves it alone."""
 
 
 class InboxUnavailable(InboxError):
-    """No usable answer: a timeout, a dropped connection, a 5xx, or a 2xx without an id. Worth
-    trying again later."""
+    """No usable answer: a timeout, a dropped connection, a 5xx, a 408 or 429, or a 2xx without
+    an id. Worth trying again later."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -94,16 +126,28 @@ class Submission:
     priority: Priority = "normal"
 
     def body(self) -> bytes:
-        document: dict[str, object] = {"form_type": self.form_type}
-        if self.submitter_email:
-            document["submitter_email"] = self.submitter_email
-        if self.submitter_name:
-            document["submitter_name"] = self.submitter_name[:255]
-        document["priority"] = self.priority
-        document["payload"] = self.payload
         # `ensure_ascii` writes any other character as a \u escape, so the body is plain ASCII:
         # the same bytes whether Inbox reads them as bytes or as UTF-8 text.
+        document = shaped(self)
         return json.dumps(document, ensure_ascii=True, separators=(",", ":")).encode("ascii")
+
+
+def shaped(submission: Submission) -> dict[str, object]:
+    """The one place a submission is fitted to Inbox's schema, right before it is signed. A name
+    or email is trimmed; a blank one is left out rather than sent (Inbox refuses an empty
+    string); a name is cut to 255 characters and the form type to 120; an email Inbox would
+    refuse is left out, because one bad field makes Inbox refuse the whole submission. The row
+    in this app's database still holds what was typed."""
+    document: dict[str, object] = {"form_type": submission.form_type.strip()[:FORM_TYPE_LIMIT]}
+    email = submission.submitter_email.strip()
+    if email and inbox_accepts_email(email):
+        document["submitter_email"] = email
+    name = submission.submitter_name.strip()
+    if name:
+        document["submitter_name"] = name[:NAME_LIMIT]
+    document["priority"] = submission.priority
+    document["payload"] = submission.payload
+    return document
 
 
 def load_config() -> InboxConfig:
@@ -162,6 +206,8 @@ def send(config: InboxConfig, submission: Submission, timestamp: int | None = No
             config, submission, None, f"Could not reach Inbox ({type(error).__name__})."
         ) from None
     status = response.status_code
+    if status in TRY_AGAIN_LATER:
+        raise unavailable(config, submission, status, f"Inbox answered {status}: try again later.")
     if status == 401:
         raise refused(
             config,
@@ -169,10 +215,16 @@ def send(config: InboxConfig, submission: Submission, timestamp: int | None = No
             status,
             "Inbox answered 401: the source slug is not registered there, the secret differs "
             "from Inbox's, or this server's clock is more than 5 minutes off. Inbox does not "
-            "say which.",
+            "say which. Not retried: fix it, then Send again.",
         )
     if 400 <= status < 500:
-        raise refused(config, submission, status, f"Inbox answered {status}: it refused the body.")
+        raise refused(
+            config,
+            submission,
+            status,
+            f"Inbox answered {status}: it refused the body. Not retried: the same body would "
+            "be refused again.",
+        )
     if status >= 300:
         raise unavailable(config, submission, status, f"Inbox answered {status}.")
     inbox_id = id_from(response)

@@ -2,7 +2,9 @@
 
 The order is always the same: the row is already saved, then it is sent, then the answer is
 written onto the row. A failure never reaches the person who wrote the report; it becomes the
-row's `last_error`, and the row waits for the nightly job or the admin's "Send again".
+row's `last_error`. A failure that passes (a timeout, a 5xx) waits for the nightly job or the
+admin's "Send again"; a 4xx refusal is marked refused and waits only for "Send again", because
+Inbox would refuse the same bytes every night.
 
 There is no worker and no queue. Vercel runs the site as functions that stop when the response
 is sent, so "later" is the nightly cron route (chapter 08's), which already runs once a day, and
@@ -92,10 +94,14 @@ def attempt(row: InboxDelivery, moment: datetime) -> Outcome:
     row.last_tried_at = moment
     try:
         row.inbox_id = send(config, row.submission(), int(moment.timestamp()))
+    except InboxRefused as error:
+        row.inbox_status = InboxStatus.REFUSED
+        row.last_error = error.message[:ERROR_LIMIT]
+        return Outcome.REFUSED
     except InboxError as error:
         row.inbox_status = InboxStatus.FAILED
         row.last_error = error.message[:ERROR_LIMIT]
-        return Outcome.REFUSED if isinstance(error, InboxRefused) else Outcome.UNAVAILABLE
+        return Outcome.UNAVAILABLE
     row.inbox_status = InboxStatus.SENT
     row.sent_at = moment
     row.last_error = ""
@@ -122,10 +128,15 @@ class DeliveryRun:
 
 
 def unsent() -> list[InboxDelivery]:
-    """Every row Inbox has not taken, oldest first, reports and waitlist copies together."""
+    """Every row Inbox has not taken and has not refused, oldest first, reports and waitlist
+    copies together. A refused row is left for "Send again"."""
+    retry = {"sent_at__isnull": True}
     rows: list[InboxDelivery] = [
-        *Report.objects.filter(sent_at__isnull=True).order_by("created_at")[:BATCH],
-        *WaitlistMirror.objects.filter(sent_at__isnull=True)
+        *Report.objects.filter(**retry)
+        .exclude(inbox_status=InboxStatus.REFUSED)
+        .order_by("created_at")[:BATCH],
+        *WaitlistMirror.objects.filter(**retry)
+        .exclude(inbox_status=InboxStatus.REFUSED)
         .select_related("entry")
         .order_by("created_at")[:BATCH],
     ]
@@ -135,7 +146,8 @@ def unsent() -> list[InboxDelivery]:
 def send_unsent(now: datetime | None = None) -> DeliveryRun:
     """Try every unsent row once. Inbox off sends nothing and says why. A timeout or a 5xx stops
     the run, because the next row would wait out the same timeout; a 4xx is that row's own
-    problem, so it is recorded and the rest go on."""
+    problem, so it is recorded (and the row marked refused, not tried again) and the rest go
+    on."""
     run = DeliveryRun()
     try:
         load_config()
