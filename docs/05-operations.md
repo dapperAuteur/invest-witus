@@ -329,8 +329,9 @@ status, 2026-12-09; no SQL change) are applied by the migrate workflow on merge.
   schema would refuse (zod 4's email pattern, at most 255 characters; Django's own check is looser, so
   `first&last@example.com` or `user@localhost` used to pass here and cost the whole submission a 400). Right before
   signing, `reports/inbox.py` `shaped()` trims the name and email, leaves out a blank one, caps the name at 255
-  and the form type at 120, and leaves out an email Inbox would still refuse (an address from the WitUS identity),
-  so the rest of the report arrives. The row here keeps what was typed.
+  and the form type at 120 as Inbox counts them (UTF-16 code units, so an emoji counts two), and leaves out an
+  email Inbox would still refuse (an address from the WitUS identity), so the rest of the report arrives. The row
+  here keeps what was typed.
 - **The retry is automatic for a failure that passes.** The nightly cron sends every unsent row after the price
   pull and the paper orders, oldest first, at most 25 a night, once the three `INBOX_` names are set; its JSON gains
   an `inbox` object (`checked`, `sent`, `failed`, `stopped`). A timeout, a 5xx, a 408 or a 429 leaves the row at

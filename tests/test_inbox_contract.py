@@ -162,6 +162,40 @@ def test_the_form_type_is_capped_at_120() -> None:
     assert body_of(Submission("f" * 130, {}))["form_type"] == "f" * 120
 
 
+def test_a_long_emoji_name_is_capped_as_inbox_counts_it() -> None:
+    """zod's `.max(255)` reads JavaScript's `.length`, where an emoji is two UTF-16 code units:
+    Inbox's own zod refused 128 emoji (256 units) and took 127 and a letter (255), run against
+    witus-inbox's node_modules on 2026-12-09. A WitUS name can hold 150 characters, so a name of
+    150 emoji would be 300 units and cost the whole report a 400 if it were cut at 255
+    characters."""
+    name = body_of(Submission("contact", {}, submitter_name="\U0001f600" * 150))["submitter_name"]
+    assert name == "\U0001f600" * 127, "cut at 254 units, never half an emoji"
+    edge = body_of(Submission("contact", {}, submitter_name="\U0001f600" * 127 + "ab"))
+    assert edge["submitter_name"] == "\U0001f600" * 127 + "a"
+    accented = body_of(Submission("contact", {}, submitter_name="é" * 300))["submitter_name"]
+    assert accented == "é" * 255, "a character inside the Basic Multilingual Plane counts once"
+
+
+@pytest.mark.django_db
+def test_a_signed_in_identity_with_an_emoji_name_still_reaches_inbox(
+    client: Client, fake: FakeInbox, django_user_model: type[User]
+) -> None:
+    person = django_user_model.objects.create_user("emoji", "", "pw")
+    WitusIdentity.objects.create(
+        user=person,
+        sub="sub-2",
+        email="pat@example.com",
+        name="\U0001f600" * 150,
+        last_login_at=timezone.now(),
+    )
+    client.force_login(person)
+    response = client.post("/report/", {"kind": "question", "message": "Where is the log?"})
+    assert response["Location"] == "/report/thanks/"
+    row = Report.objects.get()
+    assert row.inbox_status == InboxStatus.SENT, row.last_error
+    assert row.name == "\U0001f600" * 150, "the row here keeps the whole name"
+
+
 @pytest.mark.django_db
 def test_a_signed_in_identity_with_an_odd_email_still_reaches_inbox(
     client: Client, fake: FakeInbox, django_user_model: type[User]

@@ -99,6 +99,12 @@ def inbox_would_verify(stamp: str, raw: bytes, signature: str) -> bool:
     return hmac.compare_digest(expected, signature)
 
 
+def utf16_length(text: str) -> int:
+    """JavaScript's `.length`, which zod's `.min()` and `.max()` read: UTF-16 code units, counted
+    here by encoding, independently of the app's own `js_length`."""
+    return len(text.encode("utf-16-le")) // 2
+
+
 def schema_ok(body: object) -> bool:
     """Inbox's `IngestPayload` schema, the parts this app can get wrong. The email check is
     zod 4's pattern (`tests/test_inbox_contract.py` pins `INBOX_EMAIL` to zod's source and to
@@ -111,11 +117,11 @@ def schema_ok(body: object) -> bool:
     email = fields.get("submitter_email", "x@example.com")
     return (
         isinstance(form_type, str)
-        and 1 <= len(form_type) <= 120
+        and 1 <= utf16_length(form_type) <= 120
         and isinstance(fields.get("payload"), dict)
         and fields.get("priority", "normal") in ("normal", "high")
         and isinstance(name, str)
-        and 1 <= len(name) <= 255
+        and 1 <= utf16_length(name) <= 255
         and isinstance(email, str)
         and len(email) <= 255
         and inbox.INBOX_EMAIL.fullmatch(email) is not None

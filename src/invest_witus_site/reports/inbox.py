@@ -82,6 +82,27 @@ def inbox_accepts_email(address: str) -> bool:
     return len(address) <= EMAIL_LIMIT and INBOX_EMAIL.fullmatch(address) is not None
 
 
+def js_length(text: str) -> int:
+    """`text.length` as JavaScript (and so zod's `.min()` and `.max()`) counts it: UTF-16 code
+    units, where a character outside the Basic Multilingual Plane (most emoji) counts as two.
+    Python's `len` counts it as one, so a 150-character name of emoji is 150 here and 300 to
+    Inbox."""
+    return len(text) + sum(1 for character in text if ord(character) > 0xFFFF)
+
+
+def js_cut(text: str, limit: int) -> str:
+    """`text` cut to at most `limit` as Inbox counts it (`js_length`), never splitting a
+    character in two."""
+    if js_length(text) <= limit:
+        return text
+    units = 0
+    for index, character in enumerate(text):
+        units += 2 if ord(character) > 0xFFFF else 1
+        if units > limit:
+            return text[:index]
+    return text
+
+
 class InboxError(Exception):
     """Inbox or the network said no. `message` is safe for the admin and a log: our words, a
     status code, never the secret or the body."""
@@ -135,16 +156,18 @@ class Submission:
 def shaped(submission: Submission) -> dict[str, object]:
     """The one place a submission is fitted to Inbox's schema, right before it is signed. A name
     or email is trimmed; a blank one is left out rather than sent (Inbox refuses an empty
-    string); a name is cut to 255 characters and the form type to 120; an email Inbox would
-    refuse is left out, because one bad field makes Inbox refuse the whole submission. The row
-    in this app's database still holds what was typed."""
-    document: dict[str, object] = {"form_type": submission.form_type.strip()[:FORM_TYPE_LIMIT]}
+    string); a name is cut to 255 and the form type to 120, counted as Inbox counts (`js_length`:
+    an emoji is two); an email Inbox would refuse is left out, because one bad field makes Inbox
+    refuse the whole submission. The row in this app's database still holds what was typed."""
+    document: dict[str, object] = {
+        "form_type": js_cut(submission.form_type.strip(), FORM_TYPE_LIMIT)
+    }
     email = submission.submitter_email.strip()
     if email and inbox_accepts_email(email):
         document["submitter_email"] = email
     name = submission.submitter_name.strip()
     if name:
-        document["submitter_name"] = name[:NAME_LIMIT]
+        document["submitter_name"] = js_cut(name, NAME_LIMIT)
     document["priority"] = submission.priority
     document["payload"] = submission.payload
     return document
