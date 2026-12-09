@@ -3,7 +3,7 @@ app: invest
 name: Invest.WitUS
 stage: alpha
 url: https://invest.witus.online
-updated: 2026-11-10
+updated: 2026-12-09
 ---
 
 ## Live now
@@ -33,6 +33,7 @@ updated: 2026-11-10
 - PostHog page views on signed-in pages, labelled `app = invest`, through a same-origin `/ingest` proxy; public pages keep no script (decision 176, backlog 22, task 39)
 - Waitlist signups on witus.online
 - Connecting reports and drafts to WitUS Inbox and Outbox (secrets being matched)
+- Reports and waitlist copies held to WitUS Inbox's field rules: an email Inbox would refuse is refused at the form, blank fields are left out, and a copy Inbox refuses is no longer resent every night (decision 186, task 41)
 
 ## Next
 - Chapter 17: signed events to CentenarianOS and lesson links checked against Learn.WitUS

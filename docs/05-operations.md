@@ -320,23 +320,34 @@ try once. If 403 persists with the default User-Agent, the SEC may want a contac
 
 ## Reports and the waitlist's copies to WitUS Inbox (chapter 13)
 
-Nothing to run after a deploy: migration `reports/0001` is applied by the migrate workflow on merge.
+Nothing to run after a deploy: migrations `reports/0001` and `reports/0002` (the **Refused by Inbox, not retried**
+status, 2026-12-09; no SQL change) are applied by the migrate workflow on merge.
 
 - Each report and each new waitlist signup is saved first, then sent to Inbox at once with a 5-second timeout.
   A row Inbox did not take keeps its reason in **Last error** (admin, **Reports and WitUS Inbox**).
-- **The retry is automatic.** The nightly cron sends every unsent row after the price pull and the paper orders,
-  oldest first, at most 25 a night, once the three `INBOX_` names are set; its JSON gains an `inbox` object
-  (`checked`, `sent`, `failed`, `stopped`). A timeout or a 5xx stops that night's run; a 4xx is recorded on its
-  row and the rest go on.
+- **Inbox's field rules are checked before the send** (witus plan 46). Both forms refuse an email address Inbox's
+  schema would refuse (zod 4's email pattern, at most 255 characters; Django's own check is looser, so
+  `first&last@example.com` or `user@localhost` used to pass here and cost the whole submission a 400). Right before
+  signing, `reports/inbox.py` `shaped()` trims the name and email, leaves out a blank one, caps the name at 255
+  and the form type at 120, and leaves out an email Inbox would still refuse (an address from the WitUS identity),
+  so the rest of the report arrives. The row here keeps what was typed.
+- **The retry is automatic for a failure that passes.** The nightly cron sends every unsent row after the price
+  pull and the paper orders, oldest first, at most 25 a night, once the three `INBOX_` names are set; its JSON gains
+  an `inbox` object (`checked`, `sent`, `failed`, `stopped`). A timeout, a 5xx, a 408 or a 429 leaves the row at
+  **Failed, will retry** and stops that night's run. A 400 or 401 marks the row **Refused by Inbox, not retried**
+  and the rest go on: the same bytes would be refused the same way every night. The log line names the source,
+  the form type and the status, never the person.
 - **The manual fallback is "Send again".** Admin, **Reports** (or **Waitlist copies to Inbox**), select the rows,
   action **Send again to WitUS Inbox**, **Go**. A row already sent is left alone, so selecting everything is safe.
+  This is also the only retry for a refused row: fix the cause first (below), then **Send again**.
 - By hand on the laptop against the local database: `uv run --env-file .env python manage.py reports --send`
   (without `--send` it only lists the reports not marked Done). With no `INBOX_` names in `.env` it says Inbox is
   off and sends nothing.
-- A row that reads **Failed, will retry** with a 401: the slug is not in Inbox's `INGEST_SOURCES` for that
+- A row that reads **Refused by Inbox, not retried** with a 401: the slug is not in Inbox's `INGEST_SOURCES` for that
   environment, Inbox was not redeployed after its list changed, the two secrets differ, or the server clock is more
   than five minutes off. Inbox's own function log names which (`[ingest] unknown source` or `[ingest] hmac verify
-  failed`).
+  failed`). With a 400: the body broke Inbox's schema; that is a bug in this app's sender, so fix the code, deploy,
+  then **Send again**.
 - Registering this app with Inbox, or rotating the secret: one `openssl rand -hex 32` per environment, the entry
   `{"slug":"<INBOX_SOURCE_SLUG>","hmac_secret":"<secret>"}` appended to `INGEST_SOURCES` on the witus-inbox Vercel
   project for that environment (keep the other entries), redeploy Inbox, set the same secret here as

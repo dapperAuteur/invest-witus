@@ -50,6 +50,13 @@ environment, and redeploying Inbox.
 - Store first (the `Report` row, or a `WaitlistMirror` row for a waitlist entry, is the system of record), then
   send at once with a short timeout; a failure sets `attempts` and `last_error` and the daily job retries. Never
   fail the user's request on Inbox. Built in chapter 13 (`reports/inbox.py`, `reports/delivery.py`).
+- Inbox's schema (`app/api/ingest/route.ts`, read 2026-12-09): `form_type` 1 to 120, `submitter_email`
+  `z.string().email().max(255)` optional, `submitter_name` 1 to 255 optional, `priority` `normal` or `high`,
+  `payload` an object. One bad field refuses the whole submission. Since 2026-12-09 (witus plan 46) the forms
+  check email with zod 4's own pattern (`reports/inbox.py` `INBOX_EMAIL`, pinned by
+  `tests/test_inbox_contract.py`), one `shaped()` step trims, leaves out blank or unacceptable fields and caps
+  lengths before signing, and a 4xx marks the row refused (not retried nightly; **Send again** after a fix)
+  while a timeout, 5xx, 408 or 429 is retried.
 - Log only source, `form_type` and HTTP status. Never log the secret, the signature input, or the payload.
 
 **Form types (proposed):**
