@@ -4,7 +4,25 @@ from typing import Any
 
 from django import forms
 
+from invest_witus_site.reports.inbox import inbox_accepts_email
 from invest_witus_site.reports.models import MESSAGE_LIMIT, PAGE_LIMIT, Report
+
+# Shown under the email field when Django takes an address and WitUS Inbox would not (witus plan
+# 46). Said in the visitor's terms: what to type, not which system refused it.
+EMAIL_INBOX_MESSAGE = (
+    "Please use an address like name@example.com: letters, numbers and . _ ' + - before the @, "
+    "and a domain that ends in letters, like example.com."
+)
+
+
+def inbox_email(value: object) -> str:
+    """The address from a valid `EmailField`, checked once more against WitUS Inbox's own rule,
+    so the form refuses what Inbox would refuse and the person can fix it. Runs only after
+    Django's check passed (a `clean_<field>` method), so a bad address gets one message."""
+    address = str(value or "").strip()
+    if address and not inbox_accepts_email(address):
+        raise forms.ValidationError(EMAIL_INBOX_MESSAGE, code="invalid")
+    return address
 
 
 class ReportForm(forms.Form):
@@ -50,6 +68,9 @@ class ReportForm(forms.Form):
         if not message:
             raise forms.ValidationError("Write a sentence or two.")
         return message
+
+    def clean_email(self) -> str:
+        return inbox_email(self.cleaned_data.get("email"))
 
     def clean_page(self) -> str:
         return page_path(str(self.cleaned_data.get("page") or ""))

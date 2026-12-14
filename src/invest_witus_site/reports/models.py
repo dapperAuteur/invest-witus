@@ -2,9 +2,11 @@
 
 Each row is written before anything is sent, so the app's own database is the record and Inbox
 is a copy. A row remembers whether it reached Inbox (`sent_at`, `inbox_id`), how many times it
-was tried, and the last refusal in words. A row Inbox has not taken stays unsent and is tried
-again by the nightly job or by "Send again" in the admin, so a report is never lost because
-Inbox was down, unregistered or switched off.
+was tried, and the last refusal in words. A row Inbox has not taken stays unsent, so a report is
+never lost because Inbox was down, unregistered or switched off. A row that failed for a reason
+that passes (a timeout, a 5xx, Inbox switched off) is tried again by the nightly job. A row Inbox
+refused with a 4xx is marked refused and left alone, since the same bytes would be refused the
+same way every night; "Send again" in the admin tries it once more after the cause is fixed.
 """
 
 from datetime import datetime
@@ -35,6 +37,8 @@ class InboxStatus(models.TextChoices):
     SENT = "sent", "Sent"
     FAILED = "failed", "Failed, will retry"
     OFF = "off", "Off, will retry"
+    # A 4xx (witus plan 46, 2026-12-09): permanent, so the nightly job skips it.
+    REFUSED = "refused", "Refused by Inbox, not retried"
 
 
 class InboxDelivery(models.Model):
